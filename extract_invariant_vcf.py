@@ -387,22 +387,36 @@ def encode_gt_for_sample_invariant(base, ref, warned_bdhv):
     return "./."
 
 
+def _contig_header_line(chrom):
+    """bcftools refuses to write a record whose CHROM is missing from the header."""
+    if any(c in chrom for c in ' ,;="<>'):
+        escaped = chrom.replace("\\", "\\\\").replace('"', '\\"')
+        return f'##contig=<ID="{escaped}">\n'
+    return f"##contig=<ID={chrom}>\n"
+
+
 def collect_loci_pass1(loci_path):
     """
-    Single streamed pass: variable-site keys (for template check) and union of sample IDs.
-    Returns (loci_var, all_samples, n_loci).
+    Single streamed pass: variable-site keys (for template check), sample IDs, contig names.
+    Returns (loci_var, all_samples, n_loci, chroms).
     """
     loci_var = set()
     all_samples = set()
+    chroms = []
+    seen_chroms = set()
     n_loci = 0
     for locus_idx, locus in enumerate(iter_loci_file(loci_path)):
         loci_var.update(_variable_keys_one_locus(locus, locus_idx))
         all_samples.update(locus["sequences"].keys())
+        chrom = locus.get("chrom") or f"RAD_{locus_idx}"
+        if chrom not in seen_chroms:
+            seen_chroms.add(chrom)
+            chroms.append(chrom)
         n_loci += 1
-    return loci_var, all_samples, n_loci
+    return loci_var, all_samples, n_loci, chroms
 
 
-def write_loci_pass2(loci_path, output_file, template_variants, samples_order, n_loci):
+def write_loci_pass2(loci_path, output_file, template_variants, samples_order, n_loci, chroms):
     """Second streamed pass: emit VCF rows (caller must have validated keys vs template)."""
     emitted_records = 0
     emitted_invariant = 0
@@ -419,6 +433,8 @@ def write_loci_pass2(loci_path, output_file, template_variants, samples_order, n
         vcf.write("##INFO=<ID=POLYMORPHIC,Number=0,Type=Flag,Description=\"Variable site among valid A/C/G/T\">\n")
         vcf.write("##INFO=<ID=NS,Number=1,Type=Integer,Description=\"Number of samples with valid A/C/G/T at site\">\n")
         vcf.write("##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n")
+        for chrom in chroms:
+            vcf.write(_contig_header_line(chrom))
 
         # Column header
         vcf.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT")
@@ -517,7 +533,7 @@ def main():
             sys.exit(1)
 
     print(f"Reading loci file (pass 1/2): {args.input_file}", flush=True)
-    loci_var, all_samples_in_loci, n_loci = collect_loci_pass1(args.input_file)
+    loci_var, all_samples_in_loci, n_loci, chroms = collect_loci_pass1(args.input_file)
     print(f"Found {n_loci} loci", flush=True)
 
     if n_loci == 0:
@@ -557,6 +573,7 @@ def main():
         template_variants,
         samples_order,
         n_loci,
+        chroms,
     )
     print(f"VCF written: {args.output}")
 
